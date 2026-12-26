@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="be">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Yelnya RPG</title>
+  <link rel="icon" href="data:,">
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; overscroll-behavior: none; background: #0b0d0c; color: #f4f4f2; font: 17px system-ui, sans-serif; }
+    canvas { display: block; width: 100vw; height: 100vh; outline: none; touch-action: none; }
+    #loading { position: fixed; left: 50%; top: 50%; width: min(420px, 80vw); transform: translate(-50%, -50%); text-align: center; }
+    #percent { font-size: 48px; font-weight: 600; font-variant-numeric: tabular-nums; margin-bottom: 4px; }
+    #track { height: 8px; margin: 20px 0 12px; border-radius: 4px; background: rgba(255, 255, 255, 0.15); overflow: hidden; }
+    #bar { width: 0; height: 100%; background: #d69e2e; transition: width 0.2s; }
+    #amount { min-height: 1.3em; font-size: 15px; color: rgba(244, 244, 242, 0.7); font-variant-numeric: tabular-nums; }
+    /* The browser goes on with this while the game starts, although the page stands still then. */
+    .starting #bar { animation: pulse 0.8s ease-in-out infinite alternate; }
+    @keyframes pulse { to { opacity: 0.45; } }
+    #phone { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 24px; padding: 24px; text-align: center; font-size: 22px; font-weight: 600; }
+    #phone img { width: min(320px, 75vw, 60vh); height: auto; }
+    #phone p { margin: 8px 0 0; font-size: 18px; font-weight: 400; color: rgba(244, 244, 242, 0.7); }
+    [hidden] { display: none !important; }
+  </style>
+</head>
+<body>
+  <canvas id="unity-canvas" tabindex="-1"></canvas>
+  <div id="loading">
+    <div id="percent">0 %</div>
+    <div id="message" role="status">Загрузка гульні…</div>
+    <div id="track"><div id="bar"></div></div>
+    <div id="amount"></div>
+  </div>
+  <div id="phone" hidden>
+    <img alt="Кадук">
+    <div>Гэта камп'ютарная гульня<p>Заходзь з камп'ютара</p></div>
+  </div>
+  <script>
+    const canvas = document.getElementById("unity-canvas");
+    const loading = document.getElementById("loading");
+    const message = document.getElementById("message");
+    const bar = document.getElementById("bar");
+    const percent = document.getElementById("percent");
+    const amount = document.getElementById("amount");
+    // After the build, WebDataParts cuts the data into parts and writes their sizes here.
+    const dataParts = [25165824, 25165824, 25165824, 25165824, 25165824, 25165824, 4757527];
+    const dataShare = dataParts.length ? 0.9 : 0; // How much of the loading bar they fill.
+
+    function fail(reason) {
+      console.error(reason);
+      for (const part of [percent, amount, document.getElementById("track")]) part.remove();
+      message.textContent = document.createElement("canvas").getContext("webgl2")
+        ? "Гульня не запусцілася. Абнавіце старонку або паспрабуйце іншы браўзер."
+        : "Гэты браўзер не падтрымлівае WebGL 2, без якога гульня не працуе.";
+    }
+
+    function showProgress(share) {
+      bar.style.width = 100 * share + "%";
+      percent.textContent = Math.floor(100 * share) + " %";
+    }
+
+    function megabytes(bytes) {
+      return Math.round(bytes / 1e6);
+    }
+
+    async function joinData(url) {
+      const total = dataParts.reduce((sum, size) => sum + size, 0);
+      let received = 0;
+      const parts = await Promise.all(dataParts.map((size, index) => download(`${url}.part${index}`, size, bytes => {
+        received += bytes;
+        showProgress(dataShare * received / total);
+        amount.textContent = `${megabytes(received)} з ${megabytes(total)} МБ`;
+      })));
+      amount.textContent = "";
+      message.textContent = "Запуск гульні…";
+      loading.className = "starting";
+      return URL.createObjectURL(new Blob(parts));
+    }
+
+    // Tries again when the connection breaks off, or one short break would cost the whole download.
+    async function download(url, size, onProgress) {
+      for (let attempt = 1; ; attempt++) {
+        let received = 0;
+        try {
+          const answer = await fetch(url);
+          if (!answer.ok) throw new Error(`${url}: ${answer.status}`);
+          const chunks = [];
+          const reader = answer.body.getReader();
+          for (let next = await reader.read(); !next.done; next = await reader.read()) {
+            chunks.push(next.value);
+            received += next.value.length;
+            onProgress(next.value.length);
+          }
+          if (received !== size) throw new Error(`${url} has ${received} bytes instead of ${size}.`);
+          return new Blob(chunks);
+        } catch (reason) {
+          if (attempt === 5) throw reason;
+          onProgress(-received);
+          await new Promise(resume => setTimeout(resume, 1000 * attempt));
+        }
+      }
+    }
+
+    async function start() {
+      const dataFile = "Build/7f11520fb4abd5608003abd44acb6d91.data.unityweb";
+      const dataUrl = dataParts.length ? await joinData(dataFile) : dataFile;
+      const instance = await createUnityInstance(canvas, {
+        dataUrl,
+        frameworkUrl: "Build/952b8aa391cdccf15b3adcdacd644ea1.framework.js.unityweb",
+        codeUrl: "Build/e75f8af98ec42c82bf564d738264be19.wasm.unityweb",
+        streamingAssetsUrl: "StreamingAssets",
+        companyName: "DefaultCompany",
+        productName: "RPG",
+        productVersion: "0.1.0",
+        autoSyncPersistentDataPath: true, // Or the settings would be gone with the page.
+      }, share => showProgress(dataShare + (1 - dataShare) * share));
+      if (dataParts.length) URL.revokeObjectURL(dataUrl);
+      window.unityInstance = instance;
+      loading.remove();
+      canvas.focus();
+    }
+
+    // The right button turns the camera.
+    document.addEventListener("contextmenu", event => event.preventDefault());
+    // Esc opens the menu in the full screen too. Without this, or in browsers that cannot do it, it only leaves the full screen.
+    document.addEventListener("fullscreenchange", () => {
+      if (document.fullscreenElement) navigator.keyboard?.lock?.(["Escape"]).catch(() => { });
+    });
+
+    // After each of these hints, Safari fills the picture with zeros again and waits for it, which takes most of the time of a
+    // frame: with them, the bog has a third of the FPS. They only say what is not needed any more, so the game looks the same without.
+    if (/^Apple/.test(navigator.vendor) && window.WebGL2RenderingContext) {
+      const context = WebGL2RenderingContext.prototype;
+      context.invalidateFramebuffer = context.invalidateSubFramebuffer = () => { };
+    }
+
+    const loader = document.createElement("script");
+    loader.src = "Build/0efa3e36b6d30526ca79f1ac0a4205e9.loader.js";
+    loader.onerror = () => fail("The loader is missing.");
+    loader.onload = () => start().catch(fail);
+
+    // Phones and tablets have neither the keys nor the memory for the game, so they do not even download it.
+    // An iPad says that it is a Mac, but no Mac has a touch screen.
+    const isPhone = /Android|iPhone|iPad|iPod|Mobile/.test(navigator.userAgent)
+      || /Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1;
+    if (isPhone) {
+      canvas.remove();
+      loading.remove();
+      const phone = document.getElementById("phone");
+      phone.querySelector("img").src = "Kaduk.png";
+      phone.hidden = false;
+    } else document.body.append(loader);
+  </script>
+</body>
+</html>
